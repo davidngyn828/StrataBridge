@@ -9,4 +9,4 @@ types.setTypeParser(20, (v) => {
   return n;
 });
 
-export const pool = new Pool({ connectionString: config.databaseUrl, max: 10 });
+export const pool = new Pool({ ...config.db, max: 10 });

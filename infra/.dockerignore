@@ -1,0 +1,6 @@
+# Docker build context for the one-off bootstrap image (see aws-cdk/bootstrap/Dockerfile)
+aws-cdk/node_modules
+aws-cdk/cdk.out
+aws-cdk/lib
+aws-cdk/bin
+aws-cdk/test

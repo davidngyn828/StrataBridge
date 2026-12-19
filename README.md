@@ -9,6 +9,7 @@ anti-corruption layer and migration control plane, built in four phases.
 | 2 | `modern-ledger` + `acl-service` | **done** |
 | 3 | `strangler-router` + reverse sync | **done** |
 | 4 | `reconciler-worker` + `control-plane-ui` | **done** |
+| + | AWS CDK reference deployment (`infra/aws-cdk`) | **done**, synth/tests only, never deployed |
 
 ## Phase 1: quick start
 
@@ -183,6 +184,12 @@ transactions, no deadlocks, and exactly 100.00% parity with zero net delta once 
 deadlocked, because each updated its source row first. Accounts are now always updated in id order, and a deadlock victim is
 retried like a version conflict. `phase2-smoke.sh` has a regression check for it.
 
+## AWS deployment
+
+`infra/aws-cdk/` maps this stack onto AWS (MSK, RDS, Aurora Serverless v2, ElastiCache, ECS Fargate, API Gateway). It is verified by
+`cdk synth` and template tests only; it has not been deployed. Runbook, options and known limits: [infra/aws-cdk/README.md](infra/aws-cdk/README.md).
+The services accept discrete `DB_HOST/DB_PORT/...` settings (plus `DB_SSL`, `KAFKA_SSL`) in addition to the URLs compose uses.
+
 ## Layout
 
 ```
@@ -198,4 +205,6 @@ services/acl-service/              Java 21 / Spring Boot Kafka consumer, transla
 scripts/phase2-smoke.sh            end-to-end verification (22 checks)
 scripts/phase3-smoke.sh            router verification (30 checks)
 scripts/phase4-smoke.sh            reconciler / load / UI verification (26 checks)
+scripts/aws-bootstrap.sh           runs the one-off ECS bootstrap tasks after a CDK deploy
+infra/aws-cdk/                     TypeScript CDK: Network, Data, Platform, Edge stacks (see its README)
 ```

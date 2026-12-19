@@ -5,7 +5,8 @@ spring:
   application:
     name: modern-ledger
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5441/modern_db}
+    # Full URL (compose) or discrete parts (ECS injects the Secrets Manager fields separately; DB_PARAMS e.g. ?sslmode=require)
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5441}/${DB_NAME:modern_db}${DB_PARAMS:}}
     username: ${SPRING_DATASOURCE_USERNAME:modern}
     password: ${SPRING_DATASOURCE_PASSWORD:modern}
   flyway:

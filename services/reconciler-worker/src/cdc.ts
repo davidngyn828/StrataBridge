@@ -17,7 +17,7 @@ export interface CdcStatus {
   error?: string;
 }
 
-const kafka = new Kafka({ clientId: 'reconciler-worker', brokers: config.kafkaBrokers, logLevel: logLevel.NOTHING, retry: { retries: 2 } });
+const kafka = new Kafka({ clientId: 'reconciler-worker', brokers: config.kafkaBrokers, ssl: config.kafkaSsl, logLevel: logLevel.NOTHING, retry: { retries: 2 } });
 const admin = kafka.admin();
 let connected = false;
 

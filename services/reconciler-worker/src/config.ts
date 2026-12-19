@@ -6,12 +6,27 @@ const int = (name: string, fallback: number): number => {
   return n;
 };
 
+/** Same convention as legacy-core: a URL locally, or discrete <PREFIX>_HOST/_PORT/_NAME/_USER/_PASSWORD parts (+ DB_SSL) on ECS. */
+const dbOptions = (prefix: 'LEGACY_DB' | 'MODERN_DB', fallbackUrl: string) =>
+  process.env[`${prefix}_HOST`]
+    ? {
+        host: process.env[`${prefix}_HOST`],
+        port: int(`${prefix}_PORT`, 5432),
+        database: process.env[`${prefix}_NAME`],
+        user: process.env[`${prefix}_USER`],
+        password: process.env[`${prefix}_PASSWORD`],
+        ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+      }
+    : { connectionString: process.env[`${prefix}_URL`] ?? fallbackUrl };
+
 export const config = {
   port: int('PORT', 8085),
-  legacyDbUrl: process.env.LEGACY_DB_URL ?? 'postgres://legacy:legacy@localhost:5440/legacy_db',
-  modernDbUrl: process.env.MODERN_DB_URL ?? 'postgres://modern:modern@localhost:5441/modern_db',
+  legacyDb: dbOptions('LEGACY_DB', 'postgres://legacy:legacy@localhost:5440/legacy_db'),
+  modernDb: dbOptions('MODERN_DB', 'postgres://modern:modern@localhost:5441/modern_db'),
   edgeUrl: process.env.EDGE_URL ?? 'http://localhost:8080',
   legacyUrl: process.env.LEGACY_URL ?? 'http://localhost:8081',
+  /** TLS to the brokers (MSK listens for TLS on 9094). */
+  kafkaSsl: process.env.KAFKA_SSL === 'true',
   kafkaBrokers: (process.env.KAFKA_BROKERS ?? 'localhost:19092').split(','),
   connectUrl: process.env.CONNECT_URL ?? 'http://localhost:8083',
   parityIntervalMs: int('PARITY_INTERVAL_MS', 5000),

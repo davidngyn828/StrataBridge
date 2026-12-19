@@ -4,8 +4,8 @@ import { classify, diffSnapshots, parityScore, type Mismatch, type Row } from '.
 
 types.setTypeParser(20, (v) => Number(v)); // BIGINT -> number (cent balances stay far below 2^53)
 
-const legacyPool = new Pool({ connectionString: config.legacyDbUrl, max: 2 });
-const modernPool = new Pool({ connectionString: config.modernDbUrl, max: 2 });
+const legacyPool = new Pool({ ...config.legacyDb, max: 2 });
+const modernPool = new Pool({ ...config.modernDb, max: 2 });
 
 export interface ParityReport {
   at: string;
