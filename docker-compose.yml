@@ -1,0 +1,148 @@
+# StrataBridge — Phase 1: infrastructure + legacy core
+#   docker compose up --build
+# Host ports: legacy-core 8081 | legacy-db 5440 | modern-db 5441 | redis 6390
+#             redpanda kafka 19092 | debezium connect 8083
+
+name: stratabridge
+
+services:
+  legacy-db:
+    image: postgres:16-alpine
+    container_name: sb-legacy-db
+    environment:
+      POSTGRES_DB: legacy_db
+      POSTGRES_USER: legacy
+      POSTGRES_PASSWORD: legacy
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+    ports:
+      - "5440:5432"
+    volumes:
+      - legacy-db-data:/var/lib/postgresql/data
+      - ./infra/legacy-db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U legacy -d legacy_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  modern-db:
+    image: postgres:16-alpine
+    container_name: sb-modern-db
+    environment:
+      POSTGRES_DB: modern_db
+      POSTGRES_USER: modern
+      POSTGRES_PASSWORD: modern
+    ports:
+      - "5441:5432"
+    volumes:
+      - modern-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U modern -d modern_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: sb-redis
+    ports:
+      - "6390:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: sb-redpanda
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --node-id=0
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  debezium-connect:
+    image: quay.io/debezium/connect:2.7
+    container_name: sb-debezium-connect
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      legacy-db:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:9092
+      GROUP_ID: stratabridge-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    ports:
+      - "8083:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # One-shot: registers the Postgres CDC connector once Connect is healthy.
+  connector-init:
+    image: curlimages/curl:8.10.1
+    container_name: sb-connector-init
+    depends_on:
+      debezium-connect:
+        condition: service_healthy
+    environment:
+      CONNECT_URL: http://debezium-connect:8083
+      CONNECTOR_FILE: /config/register-connector.json
+    volumes:
+      - ./infra/debezium:/config:ro
+    entrypoint: ["sh", "/config/register-connector.sh"]
+    restart: "no"
+
+  legacy-core:
+    build: ./services/legacy-core
+    container_name: sb-legacy-core
+    depends_on:
+      legacy-db:
+        condition: service_healthy
+    environment:
+      PORT: "8081"
+      DATABASE_URL: postgres://legacy:legacy@legacy-db:5432/legacy_db
+      LEGACY_MIN_LATENCY_MS: "150"
+      LEGACY_MAX_LATENCY_MS: "300"
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  legacy-db-data:
+  modern-db-data:

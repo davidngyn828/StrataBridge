@@ -1,0 +1,32 @@
+{
+  "name": "legacy-postgres-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+
+    "database.hostname": "legacy-db",
+    "database.port": "5432",
+    "database.user": "debezium",
+    "database.password": "debezium",
+    "database.dbname": "legacy_db",
+
+    "topic.prefix": "legacy",
+    "plugin.name": "pgoutput",
+    "slot.name": "stratabridge_slot",
+    "publication.name": "stratabridge_pub",
+    "publication.autocreate.mode": "disabled",
+    "table.include.list": "public.cust_mstr,public.acct_ldgr",
+    "snapshot.mode": "initial",
+
+    "tombstones.on.delete": "false",
+    "decimal.handling.mode": "string",
+
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false",
+
+    "topic.creation.default.replication.factor": "1",
+    "topic.creation.default.partitions": "3"
+  }
+}
