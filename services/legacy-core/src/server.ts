@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { config } from './config';
 import { pool } from './db';
 import { simulateLatency } from './latency';
-import { getAccount, postTxn, reply, RSP, validate } from './txn';
+import { applySync, getAccount, postTxn, reply, RSP, validate, validateSync } from './txn';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 
@@ -35,6 +35,18 @@ app.post('/legacy/txn', async (req, res) => {
     return res.code(r.http).send(r.body);
   }
   const r = await postTxn(v.req);
+  return res.code(r.http).send(r.body);
+});
+
+// Reverse-sync feed from the modern ledger (Phase 3). Tags rows LST_UPDT_SRC='MOD'.
+app.post('/legacy/sync', async (req, res) => {
+  await simulateLatency();
+  const v = validateSync(req.body);
+  if ('rsp' in v) {
+    const r = reply(v.rsp, { DETAIL: v.detail });
+    return res.code(r.http).send(r.body);
+  }
+  const r = await applySync(v.req);
   return res.code(r.http).send(r.body);
 });
 

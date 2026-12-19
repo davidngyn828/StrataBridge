@@ -7,7 +7,7 @@ anti-corruption layer and migration control plane, built in four phases.
 | :-- | :-- | :-- |
 | 1 | Infra (Postgres x2, Redis, Redpanda, Debezium) + `legacy-core` | **done** |
 | 2 | `modern-ledger` + `acl-service` | **done** |
-| 3 | `strangler-router` | pending |
+| 3 | `strangler-router` + reverse sync | **done** |
 | 4 | `reconciler-worker` + `control-plane-ui` | pending |
 
 ## Phase 1: quick start
@@ -20,6 +20,7 @@ docker compose up --build        # first run builds legacy-core and pulls images
 
 | Service | Host port | Notes |
 | :-- | :-- | :-- |
+| strangler-router | 8080 | **the edge**: `/api/v1/*` for clients, `/admin/*` for the control plane |
 | legacy-core | 8081 | simulated mainframe API, 150-300ms latency per call |
 | legacy-db | 5440 | `legacy/legacy`, db `legacy_db`, `wal_level=logical` |
 | modern-db | 5441 | `modern/modern`, db `modern_db` (used from Phase 2) |
@@ -92,9 +93,54 @@ with automatic retry, `Idempotency-Key` replay (201 first, 200 + `Idempotent-Rep
 different body -> 422). Native transfers write an outbox row in the same transaction; a relay publishes it to
 `modern.integration-events`.
 
-**Not in Phase 2:** nothing consumes `modern.integration-events` yet, so modern writes are not applied back to the legacy
-DB (and `legacy-core` never writes `MOD`). That reverse-sync consumer belongs with the canary routing in Phase 3; the
-loop guard is exercised in the smoke test by writing `MOD` straight into `legacy-db`.
+Reverse sync (modern -> legacy) arrived in Phase 3, see below.
+
+## Phase 3: strangler-router
+
+Clients talk only to the router (`localhost:8080`). It exposes one clean edge API and adapts it to either backend, so
+responses have the same shape whichever system served them (`X-Routed-To` says which).
+
+```bash
+./scripts/phase3-smoke.sh        # 30 checks; stops/restarts modern-ledger to prove the breaker
+# switch modes live, no restart (config lives in Redis):
+curl -X PUT localhost:8080/admin/config -H 'content-type: application/json' -d '{"mode":"SHADOW_MODE"}'
+curl -X PUT localhost:8080/admin/config/transfers -H 'content-type: application/json' -d '{"mode":"CANARY_SPLIT","canaryPercent":10}'
+curl localhost:8080/admin/stats ; curl 'localhost:8080/admin/diffs?mismatchesOnly=true'
+```
+
+| Mode | Behaviour |
+| :-- | :-- |
+| `LEGACY_ONLY` | everything to legacy-core (default) |
+| `SHADOW_MODE` | client gets legacy's answer; modern evaluates the same call **in parallel** and the comparison is stored. Writes use modern's `?dryRun=true`, which validates and computes balances but persists nothing, so shadowing can never double-apply a transfer |
+| `CANARY_SPLIT` | `sha1(accountId) % 100 < canaryPercent` goes to modern. Deterministic: an account never flaps, and raising the % only ever moves accounts toward modern |
+| `MODERN_ONLY` | everything to modern |
+
+Modes are per capability (`accounts` reads, `transfers` writes). `PUT /admin/config` sets both.
+
+**Circuit breaker.** Calls that serve live traffic from modern feed a 60s sliding window. Above 1% errors (connect, timeout, 5xx; never
+business 4xx) or p99 above 2s, with at least 20 samples, every capability snaps to `LEGACY_ONLY` (reason recorded in
+`/admin/config`). Limits are env-tunable (`BREAKER_*`). An operator choosing a non-legacy mode again resets it.
+
+**Failure policy.** Reads fall back to legacy on any modern failure. Writes fall back only when modern provably never ran them
+(connection refused / 503). A timeout is ambiguous, so the client gets a 5xx and the key is pinned to modern: a retry goes to
+modern, which dedupes, even if the mode has changed since. This keeps "no double debit" ahead of "no failed request".
+
+**Idempotency** is enforced at the edge in Redis (`Idempotency-Key` required): completed keys replay, concurrent duplicates get 409,
+same key with a different body gets 422, and a key survives mode changes (a transfer first served by modern and retried after a
+switch to legacy replays; it does not run again). Business rejections are not stored. If Redis is down, writes are refused with
+503 instead of risking a double debit.
+
+**Diff severities.** Behavioural disagreement (outcome, error code, status, overdraft limit, parties, amount) is a `mismatch`.
+Balance skew is `info` (`balanceDrift` counter) because it is usually CDC lag; the Phase 4 reconciler is the judge of real drift.
+
+**Reverse sync.** `modern-ledger` outbox -> `modern.integration-events` -> `acl-service` -> `legacy-core` `POST /legacy/sync`, which
+applies the delta, tags the row `LST_UPDT_SRC='MOD'` and journals `(txn, account)` so redelivery is a no-op. The forward path drops
+`MOD` rows, so nothing echoes. Verified: after a canary transfer legacy and modern balances match and modern is not double-applied.
+
+**Known limits.** Breaker state and counters are per router instance (run one, or move them to Redis before scaling out).
+Canary routing is keyed by the *source* account; the destination account is updated in legacy by reverse sync a moment later, so a
+legacy-routed read of it can briefly lag. The router duplicates a little legacy knowledge (status codes, response codes) in its
+adapter to present one edge API; the ACL remains the only place that translates the data stream.
 
 ## Layout
 
@@ -103,7 +149,9 @@ docker-compose.yml
 infra/legacy-db/init.sql           schema, seed data, debezium role, publication
 infra/debezium/                    connector JSON + idempotent register script
 services/legacy-core/              Node.js/TypeScript + Fastify simulated monolith
+services/strangler-router/        Node.js/TypeScript + Fastify + ioredis edge router (unit tests: npm test)
 services/modern-ledger/            Java 21 / Spring Boot, Flyway, JdbcClient
 services/acl-service/              Java 21 / Spring Boot Kafka consumer, translator + unit tests
-scripts/phase2-smoke.sh            end-to-end verification
+scripts/phase2-smoke.sh            end-to-end verification (19 checks)
+scripts/phase3-smoke.sh            router verification (30 checks)
 ```

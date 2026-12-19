@@ -196,3 +196,60 @@ export const getAccount = async (acctId: string): Promise<TxnResult> => {
     LST_UPDT_TS: (r.lst_updt_ts as Date).toISOString(),
   });
 };
+
+export interface SyncRequest {
+  TXN_ID: string;
+  ACCT_ID: string;
+  DELTA_CTS: number;
+}
+
+export const validateSync = (b: unknown): { rsp: RspCd; detail: string } | { req: SyncRequest } => {
+  const bad = (detail: string) => ({ rsp: RSP.BAD_REQUEST as RspCd, detail });
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) return bad('BODY MUST BE AN OBJECT');
+  const o = b as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!['TXN_ID', 'ACCT_ID', 'DELTA_CTS', 'SRC'].includes(k)) return bad(`UNKNOWN FIELD ${k}`);
+  if (o.SRC !== 'MOD') return bad('SRC MUST BE MOD');
+  if (typeof o.TXN_ID !== 'string' || !/^[A-Za-z0-9._-]{1,36}$/.test(o.TXN_ID)) return bad('TXN_ID INVALID');
+  if (typeof o.ACCT_ID !== 'string' || !/^[A-Z0-9]{1,12}$/.test(o.ACCT_ID)) return bad('ACCT_ID INVALID');
+  if (typeof o.DELTA_CTS !== 'number' || !Number.isSafeInteger(o.DELTA_CTS) || o.DELTA_CTS === 0) {
+    return bad('DELTA_CTS MUST BE NON-ZERO INTEGER CENTS');
+  }
+  return { req: { TXN_ID: o.TXN_ID, ACCT_ID: o.ACCT_ID, DELTA_CTS: o.DELTA_CTS } };
+};
+
+/**
+ * Reverse-sync interface (the "nightly batch feed" of the migration): applies a balance adjustment
+ * that the modern ledger already validated and committed. Business rules are deliberately skipped,
+ * the row is tagged LST_UPDT_SRC='MOD' so the ACL drops its CDC event, and redelivery is a no-op.
+ */
+export const applySync = async (req: SyncRequest): Promise<TxnResult> => {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const ins = await c.query(
+      `INSERT INTO rev_sync_jrnl (txn_id, acct_id, delta_cts) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [req.TXN_ID, req.ACCT_ID, req.DELTA_CTS],
+    );
+    if (ins.rowCount === 0) {
+      await c.query('ROLLBACK');
+      return { http: 200, body: { RSP_CD: RSP.OK, RSP_MSG: 'ALREADY APPLIED', TXN_ID: req.TXN_ID, ACCT_ID: req.ACCT_ID } };
+    }
+    const upd = await c.query(
+      `UPDATE acct_ldgr
+          SET bal_amt_cts = bal_amt_cts + $2, lst_updt_src = 'MOD', lst_txn_id = $3, lst_updt_ts = now()
+        WHERE acct_id = $1 RETURNING bal_amt_cts`,
+      [req.ACCT_ID, req.DELTA_CTS, req.TXN_ID],
+    );
+    if (upd.rowCount === 0) {
+      await c.query('ROLLBACK');
+      return reply(RSP.NOT_FOUND, { TXN_ID: req.TXN_ID, ACCT_ID: req.ACCT_ID });
+    }
+    await c.query('COMMIT');
+    return reply(RSP.OK, { RSP_MSG: 'SYNC APPLIED', TXN_ID: req.TXN_ID, ACCT_ID: req.ACCT_ID, BAL_AMT_CTS: upd.rows[0].bal_amt_cts });
+  } catch (err) {
+    await c.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    c.release();
+  }
+};

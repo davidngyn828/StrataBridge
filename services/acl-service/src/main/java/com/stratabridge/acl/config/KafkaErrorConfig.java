@@ -1,6 +1,7 @@
 package com.stratabridge.acl.config;
 
 import com.stratabridge.acl.sink.LedgerRejectedException;
+import com.stratabridge.acl.sink.LegacyRejectedException;
 import com.stratabridge.acl.translate.TranslationException;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +23,7 @@ public class KafkaErrorConfig {
     DefaultErrorHandler errorHandler(KafkaTemplate<?, ?> template, @Value("${acl.dlq-topic}") String dlqTopic) {
         var recoverer = new DeadLetterPublishingRecoverer(template, (record, ex) -> new TopicPartition(dlqTopic, -1));
         var handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3));
-        handler.addNotRetryableExceptions(TranslationException.class, LedgerRejectedException.class);
+        handler.addNotRetryableExceptions(TranslationException.class, LedgerRejectedException.class, LegacyRejectedException.class);
         return handler;
     }
 }

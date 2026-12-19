@@ -37,6 +37,16 @@ CREATE TABLE TXN_JRNL (
     POST_TS     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Journal of modern-originated balance adjustments applied by the reverse-sync interface.
+-- One row per (transfer, account); the PK makes redelivery harmless. Not published to CDC.
+CREATE TABLE REV_SYNC_JRNL (
+    TXN_ID      VARCHAR(36) NOT NULL,
+    ACCT_ID     VARCHAR(12) NOT NULL,
+    DELTA_CTS   BIGINT      NOT NULL,
+    POST_TS     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (TXN_ID, ACCT_ID)
+);
+
 -- --------------------------------------------------------------------- seed
 -- Julian dates: 2019-03-15 = 2019074, 2021-11-02 = 2021306, 2023-07-04 = 2023185,
 --               2024-01-20 = 2024020, 2025-12-18 = 2025352

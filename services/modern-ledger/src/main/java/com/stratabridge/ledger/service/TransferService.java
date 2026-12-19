@@ -83,22 +83,9 @@ public class TransferService {
             return new Outcome(read(prior.get().body()), true);
         }
 
-        if (req.fromAccountId().equals(req.toAccountId())) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "same-account", "Cannot transfer to the same account");
-        }
-        AccountRow from = accounts.find(req.fromAccountId())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "account-not-found", "Account " + req.fromAccountId() + " not found"));
-        AccountRow to = accounts.find(req.toAccountId())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "account-not-found", "Account " + req.toAccountId() + " not found"));
-        requireActive(from);
-        requireActive(to);
-        if (from.balanceCents() - req.amountCents() < -from.overdraftLimitCents()) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "insufficient-funds",
-                    "Insufficient funds in " + from.id());
-        }
-
-        long newFrom = from.balanceCents() - req.amountCents();
-        long newTo = to.balanceCents() + req.amountCents();
+        Plan plan = plan(req);
+        AccountRow from = plan.from(), to = plan.to();
+        long newFrom = plan.newFrom(), newTo = plan.newTo();
         if (accounts.updateBalanceIfVersion(from.id(), newFrom, from.version()) == 0
                 || accounts.updateBalanceIfVersion(to.id(), newTo, to.version()) == 0) {
             throw new OptimisticConflict(); // rolls back any partial update
@@ -116,6 +103,35 @@ public class TransferService {
         jdbc.sql("INSERT INTO idempotency_key (key, request_hash, response_status, response_body) VALUES (:k, :h, 201, :b)")
                 .param("k", key).param("h", hash).param("b", body).update();
         return new Outcome(response, false);
+    }
+
+    private record Plan(AccountRow from, AccountRow to, long newFrom, long newTo) {}
+
+    /** Validates a transfer against current state and computes the resulting balances. No writes. */
+    private Plan plan(TransferRequest req) {
+        if (req.fromAccountId().equals(req.toAccountId())) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "same-account", "Cannot transfer to the same account");
+        }
+        AccountRow from = accounts.find(req.fromAccountId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "account-not-found", "Account " + req.fromAccountId() + " not found"));
+        AccountRow to = accounts.find(req.toAccountId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "account-not-found", "Account " + req.toAccountId() + " not found"));
+        requireActive(from);
+        requireActive(to);
+        if (from.balanceCents() - req.amountCents() < -from.overdraftLimitCents()) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "insufficient-funds", "Insufficient funds in " + from.id());
+        }
+        return new Plan(from, to, from.balanceCents() - req.amountCents(), to.balanceCents() + req.amountCents());
+    }
+
+    /**
+     * Side-effect-free evaluation used by the strangler router's shadow mode: same validation and
+     * resulting balances as a real transfer, but nothing is written (no journal, no outbox, no key).
+     */
+    public TransferResponse dryRun(TransferRequest req) {
+        Plan p = plan(req);
+        return new TransferResponse("DRY-RUN", "DRY_RUN_OK", p.from().id(), p.to().id(), req.amountCents(),
+                p.newFrom(), p.newTo(), Instant.now());
     }
 
     private void writeOutbox(String transferId, TransferResponse r) {

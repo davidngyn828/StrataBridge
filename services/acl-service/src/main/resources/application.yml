@@ -35,5 +35,7 @@ management:
 
 acl:
   modern-ledger-url: ${MODERN_LEDGER_URL:http://localhost:8082}
+  legacy-url: ${LEGACY_URL:http://localhost:8081}
+  reverse-topic: modern.integration-events
   dlq-topic: legacy.dlq
   dedup-ttl: PT24H
