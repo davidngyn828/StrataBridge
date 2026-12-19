@@ -10,6 +10,7 @@ import com.stratabridge.ledger.repo.AccountRow;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -62,7 +63,8 @@ public class TransferService {
         for (int attempt = 1; ; attempt++) {
             try {
                 return tx.execute(status -> unitOfWork(idempotencyKey, hash, req));
-            } catch (OptimisticConflict | DuplicateKeyException e) {
+            } catch (OptimisticConflict | DuplicateKeyException | PessimisticLockingFailureException e) {
+                // PessimisticLockingFailure = deadlock/lock timeout victim: safe to re-run the whole unit of work.
                 if (attempt >= MAX_ATTEMPTS) {
                     throw new ApiException(HttpStatus.CONFLICT, "concurrent-update",
                             "Account was modified concurrently; retry with the same Idempotency-Key");
@@ -86,8 +88,16 @@ public class TransferService {
         Plan plan = plan(req);
         AccountRow from = plan.from(), to = plan.to();
         long newFrom = plan.newFrom(), newTo = plan.newTo();
-        if (accounts.updateBalanceIfVersion(from.id(), newFrom, from.version()) == 0
-                || accounts.updateBalanceIfVersion(to.id(), newTo, to.version()) == 0) {
+        // Always lock in a canonical (id) order, whatever the transfer direction. Otherwise A->B and B->A
+        // running concurrently each hold one row and wait for the other: a deadlock.
+        boolean fromFirst = from.id().compareTo(to.id()) < 0;
+        int first = fromFirst
+                ? accounts.updateBalanceIfVersion(from.id(), newFrom, from.version())
+                : accounts.updateBalanceIfVersion(to.id(), newTo, to.version());
+        int second = fromFirst
+                ? accounts.updateBalanceIfVersion(to.id(), newTo, to.version())
+                : accounts.updateBalanceIfVersion(from.id(), newFrom, from.version());
+        if (first == 0 || second == 0) {
             throw new OptimisticConflict(); // rolls back any partial update
         }
 

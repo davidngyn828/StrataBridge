@@ -1,6 +1,6 @@
 # StrataBridge — Phase 1: infrastructure + legacy core
 #   docker compose up --build
-# Host ports: strangler-router 8080 | legacy-core 8081 | modern-ledger 8082 | acl-service 8084 | legacy-db 5440 | modern-db 5441 | redis 6390
+# Host ports: control-plane-ui 3000 | reconciler-worker 8085 | strangler-router 8080 | legacy-core 8081 | modern-ledger 8082 | acl-service 8084 | legacy-db 5440 | modern-db 5441 | redis 6390
 #             redpanda kafka 19092 | debezium connect 8083
 
 name: stratabridge
@@ -227,6 +227,53 @@ services:
       - "8080:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  reconciler-worker:
+    build: ./services/reconciler-worker
+    container_name: sb-reconciler-worker
+    depends_on:
+      legacy-db:
+        condition: service_healthy
+      modern-db:
+        condition: service_healthy
+      strangler-router:
+        condition: service_healthy
+      modern-ledger:
+        condition: service_healthy
+    environment:
+      PORT: "8085"
+      LEGACY_DB_URL: postgres://legacy:legacy@legacy-db:5432/legacy_db
+      MODERN_DB_URL: postgres://modern:modern@modern-db:5432/modern_db
+      EDGE_URL: http://strangler-router:8080
+      LEGACY_URL: http://legacy-core:8081
+      KAFKA_BROKERS: redpanda:9092
+      CONNECT_URL: http://debezium-connect:8083
+    ports:
+      - "8085:8085"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8085/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  control-plane-ui:
+    build: ./apps/control-plane-ui
+    container_name: sb-control-plane-ui
+    depends_on:
+      strangler-router:
+        condition: service_healthy
+      reconciler-worker:
+        condition: service_healthy
+    environment:
+      ROUTER_URL: http://strangler-router:8080
+      WORKER_URL: http://reconciler-worker:8085
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 20

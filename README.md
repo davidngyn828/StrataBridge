@@ -8,7 +8,7 @@ anti-corruption layer and migration control plane, built in four phases.
 | 1 | Infra (Postgres x2, Redis, Redpanda, Debezium) + `legacy-core` | **done** |
 | 2 | `modern-ledger` + `acl-service` | **done** |
 | 3 | `strangler-router` + reverse sync | **done** |
-| 4 | `reconciler-worker` + `control-plane-ui` | pending |
+| 4 | `reconciler-worker` + `control-plane-ui` | **done** |
 
 ## Phase 1: quick start
 
@@ -20,6 +20,8 @@ docker compose up --build        # first run builds legacy-core and pulls images
 
 | Service | Host port | Notes |
 | :-- | :-- | :-- |
+| control-plane-ui | 3000 | **open this**: dashboard |
+| reconciler-worker | 8085 | parity, CDC probe, load generator (the UI proxies it) |
 | strangler-router | 8080 | **the edge**: `/api/v1/*` for clients, `/admin/*` for the control plane |
 | legacy-core | 8081 | simulated mainframe API, 150-300ms latency per call |
 | legacy-db | 5440 | `legacy/legacy`, db `legacy_db`, `wal_level=logical` |
@@ -73,7 +75,7 @@ legacy-db --WAL--> Debezium --> Redpanda --> acl-service --CloudEvents/HTTP--> m
 
 ```bash
 docker compose up --build        # first build downloads Maven deps (~5 min), then cached
-./scripts/phase2-smoke.sh        # 19 end-to-end checks
+./scripts/phase2-smoke.sh        # 22 end-to-end checks
 curl localhost:8082/api/v1/accounts/ACCT0000001
 curl -X POST localhost:8082/api/v1/transfers -H 'Idempotency-Key: demo-1' -H 'content-type: application/json' \
   -d '{"fromAccountId":"ACCT0000001","toAccountId":"ACCT0000005","amountCents":1000}'
@@ -142,6 +144,45 @@ Canary routing is keyed by the *source* account; the destination account is upda
 legacy-routed read of it can briefly lag. The router duplicates a little legacy knowledge (status codes, response codes) in its
 adapter to present one edge API; the ACL remains the only place that translates the data stream.
 
+## Phase 4: reconciler-worker + control-plane-ui
+
+Open **http://localhost:3000**. One screen: cutover controls, data parity, load simulator, CDC pipeline health, shadow diff
+inspector, and an event log of every cutover and automatic rollback.
+
+```bash
+./scripts/phase4-smoke.sh        # 26 checks through the UI's own proxy
+```
+
+**Cutover.** Stage a step (Legacy only, Shadow, Canary with a 0-100% slider, Modern only), choose both capabilities or one, and
+press *Apply cutover* (Modern only asks for confirmation). Staging never changes traffic; only Apply does. A tripped breaker shows
+a banner with the reason.
+
+**Parity** (`reconciler-worker`) reads both databases directly every 5s, compares balance and overdraft limit per account, then
+re-reads any mismatching account after a 1.5s settle window so propagation in flight is not reported. The score is strict
+(every mismatch counts, and it never rounds up to 100.00 unless it is exactly 100). Mismatches are `pending` until they have
+persisted 15s **and the sync pipeline is idle**; only then do they become confirmed drift. While CDC or reverse-sync messages are
+queued, a difference is propagation, however old. The reconciler also checks double-entry integrity (each modern balance must equal
+the sum of its ledger entries). It never writes; fixing drift is an operator decision.
+
+**Load simulator.** Transfers and reads go through the router; deposits and withdrawals go straight to legacy-core (channels that
+bypass the edge during a migration), so forward CDC, reverse sync and shadowing are all exercised together. "Failed" means an
+infrastructure error; business rejections (insufficient funds) are counted separately as "rejected".
+
+**What the stress test showed** (80 req/s for 30s while ramping Shadow, 25%, 75%, Modern only; 2,384 requests): 0 failed
+transactions, no deadlocks, and exactly 100.00% parity with zero net delta once the pipeline drained (~27s).
+
+- *Reverse sync is rate-limited by the legacy core.* Each modern transfer needs two `/legacy/sync` calls at the simulated 150-300ms,
+  so write-back runs at roughly 6-10 transfers/s per consumer thread. Sustained modern write rates above that build a backlog (169
+  messages in the test). Nothing is lost, and the UI shows it as `modern.integration-events` lag. Real deployments would batch
+  this feed or raise partitions/consumers.
+- *Shadow `$outcome` mismatches can occur near funds boundaries.* If legacy-channel deposits/withdrawals are still propagating, the
+  two systems can briefly disagree about "insufficient funds" on an account near its overdraft limit. These are real disagreements
+  at that instant, so they stay mismatches; a persistent pattern on healthy accounts is the thing to investigate.
+
+**Bug found by this phase's load test (fixed in modern-ledger):** concurrent opposite-direction transfers (A to B and B to A)
+deadlocked, because each updated its source row first. Accounts are now always updated in id order, and a deadlock victim is
+retried like a version conflict. `phase2-smoke.sh` has a regression check for it.
+
 ## Layout
 
 ```
@@ -149,9 +190,12 @@ docker-compose.yml
 infra/legacy-db/init.sql           schema, seed data, debezium role, publication
 infra/debezium/                    connector JSON + idempotent register script
 services/legacy-core/              Node.js/TypeScript + Fastify simulated monolith
+services/reconciler-worker/       Node.js/TypeScript parity checker, CDC probe, load generator (npm test)
+apps/control-plane-ui/             Next.js 15 (App Router) + Tailwind dashboard; server-side proxy to router/worker
 services/strangler-router/        Node.js/TypeScript + Fastify + ioredis edge router (unit tests: npm test)
 services/modern-ledger/            Java 21 / Spring Boot, Flyway, JdbcClient
 services/acl-service/              Java 21 / Spring Boot Kafka consumer, translator + unit tests
-scripts/phase2-smoke.sh            end-to-end verification (19 checks)
+scripts/phase2-smoke.sh            end-to-end verification (22 checks)
 scripts/phase3-smoke.sh            router verification (30 checks)
+scripts/phase4-smoke.sh            reconciler / load / UI verification (26 checks)
 ```

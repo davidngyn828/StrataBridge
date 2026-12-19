@@ -68,4 +68,15 @@ done; wait
 check "source debited 20 x 100" $((S1-2000)) "$(modern_bal ACCT0000003)"
 check "target credited 20 x 100" $((S2+2000)) "$(modern_bal ACCT0000006)"
 
+echo "== 6. Concurrency: opposite-direction transfers must not deadlock (regression) =="
+O1=$(modern_bal ACCT0000004); O2=$(modern_bal ACCT0000005)
+CODES=$(for i in $(seq 1 30); do
+  if [ $((i % 2)) -eq 0 ]; then F=ACCT0000004; T=ACCT0000005; else F=ACCT0000005; T=ACCT0000004; fi
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST $MODERN/api/v1/transfers -H "Idempotency-Key: opp-$RUN-$i" -H 'content-type: application/json' \
+    -d "{\"fromAccountId\":\"$F\",\"toAccountId\":\"$T\",\"amountCents\":100}" &
+done; wait)
+check "all 30 opposite-direction transfers succeeded (201)" 30 "$(echo "$CODES" | grep -c '^201$')"
+check "money conserved across the pair" $((O1+O2)) $(( $(modern_bal ACCT0000004) + $(modern_bal ACCT0000005) ))
+check "net effect is zero (15 each way)" "$O1" "$(modern_bal ACCT0000004)"
+
 echo; echo "Result: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
